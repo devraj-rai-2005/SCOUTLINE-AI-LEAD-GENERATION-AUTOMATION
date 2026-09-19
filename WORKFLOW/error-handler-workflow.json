@@ -1,0 +1,198 @@
+{
+  "name": "Lead Intelligence - Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "error-trigger",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        170
+      ],
+      "notes": "Set this workflow as the 'Error workflow' in the Settings of AI Lead Intelligence & Outreach - V1 Production (and any other workflow in this project)."
+    },
+    {
+      "parameters": {
+        "jsCode": "const evt = $input.first().json;\n\nconst workflowName = evt.workflow ? evt.workflow.name : 'Unknown workflow';\nconst executionId = evt.execution ? evt.execution.id : null;\nconst executionUrl = evt.execution ? evt.execution.url : null;\nconst nodeName = evt.execution && evt.execution.lastNodeExecuted ? evt.execution.lastNodeExecuted : 'Unknown node';\nconst errorMessage = evt.execution && evt.execution.error ? evt.execution.error.message : 'Unknown error';\nconst errorStack = evt.execution && evt.execution.error ? evt.execution.error.stack : null;\n\n// Classify severity: anything touching payment/CRM writes or repeated node names is 'critical',\n// everything else defaults to 'warning'. Tune this list per client.\nconst criticalNodes = ['Gmail Send Outreach Email', 'HubSpot Upsert Contact (Hot-Warm)', 'Insert Lead Record'];\nconst severity = criticalNodes.includes(nodeName) ? 'critical' : 'warning';\n\nreturn [{\n  json: {\n    workflow_name: workflowName,\n    node_name: nodeName,\n    execution_id: executionId,\n    execution_url: executionUrl,\n    error_message: errorMessage,\n    error_stack: errorStack,\n    severity,\n    occurred_at: new Date().toISOString()\n  }\n}];",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "format-error-details",
+      "name": "Format Error Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        170
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO error_log (workflow_name, node_name, execution_id, execution_url,\n  error_message, error_stack, severity)\nVALUES ($1, $2, $3, $4, $5, $6, $7);",
+        "options": {
+          "queryReplacement": "={{ [ $json.workflow_name, $json.node_name, $json.execution_id, $json.execution_url, $json.error_message, $json.error_stack, $json.severity ] }}"
+        }
+      },
+      "id": "log-error-to-postgres",
+      "name": "Log Error to Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        520,
+        170
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "2",
+          "name": "Lead Intel Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "s1",
+              "leftValue": "={{$json.severity}}",
+              "rightValue": "critical",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-critical",
+      "name": "IF Critical",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        780,
+        170
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "mode": "id",
+          "value": "={{$env.SLACK_OPS_CHANNEL_ID}}"
+        },
+        "text": "={{ \"\ud83d\udea8 [\" + $json.severity.toUpperCase() + \"] \" + $json.workflow_name + \" failed at '\" + $json.node_name + \"': \" + $json.error_message + \"\\n\" + ($json.execution_url || '') }}"
+      },
+      "id": "slack-alert-ops",
+      "name": "Slack Alert Ops",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "7",
+          "name": "Slack Sales Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{$env.ONCALL_ALERT_EMAIL}}",
+        "subject": "={{ 'CRITICAL: ' + $json.workflow_name + ' failure' }}",
+        "message": "={{ 'Node: ' + $json.node_name + '\\nError: ' + $json.error_message + '\\nExecution: ' + ($json.execution_url || 'n/a') + '\\nTime: ' + $json.occurred_at }}",
+        "options": {}
+      },
+      "id": "email-on-call-critical",
+      "name": "Email On-Call Critical",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1040,
+        340
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "8",
+          "name": "Sales Outreach Gmail"
+        }
+      },
+      "continueOnFail": true
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Format Error Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Error Details": {
+      "main": [
+        [
+          {
+            "node": "Log Error to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error to Postgres": {
+      "main": [
+        [
+          {
+            "node": "IF Critical",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Critical": {
+      "main": [
+        [
+          {
+            "node": "Slack Alert Ops",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email On-Call Critical",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Alert Ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "staticData": null
+}

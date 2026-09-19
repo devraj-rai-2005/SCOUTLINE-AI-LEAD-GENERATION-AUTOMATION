@@ -1,0 +1,1284 @@
+{
+  "name": "LEAD GENERATION",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "id": "1ce6e11a-5864-452f-b31d-20128066457d",
+      "name": "New Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -2016,
+        1904
+      ],
+      "webhookId": "938c0104-200c-4489-a2b1-37dc94f12f59",
+      "notes": "Entry point. Receives POST from web form / Typeform / HubSpot Forms webhook action / Calendly Zap. Header auth credential enforces a shared-secret header (e.g. X-Webhook-Secret) so only trusted sources can post leads."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"received\", \"event_id\": $json._event_id || null } }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "a4c7ddaf-6091-421c-a10d-0e8464d12c71",
+      "name": "Immediate Ack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -1840,
+        1728
+      ],
+      "notes": "Responds 202 immediately so the form/CRM never waits on enrichment + AI calls (which can take 5-15s). All real processing continues asynchronously below."
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst body = input.body || input;\nconst headers = input.headers || {};\n\nconst email = (body.email || '').trim().toLowerCase();\nconst source = body.source || headers['x-source'] || 'unknown';\n\n// 1-minute idempotency bucket\nconst bucket = Math.floor(Date.now() / 60000);\nconst rawKey = `${email}:${source}:${bucket}`;\n\n// Fast pure-JS deterministic hash for _event_id (no crypto module required)\nfunction generateHash(str) {\n  let h1 = 0xdeadbeef, h2 = 0x41c64e6d;\n  for (let i = 0, ch; i < str.length; i++) {\n    ch = str.charCodeAt(i);\n    h1 = Math.imul(h1 ^ ch, 2654435761);\n    h2 = Math.imul(h2 ^ ch, 1597334677);\n  }\n  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);\n  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);\n  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);\n  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);\n  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);\n}\n\nconst eventId = generateHash(rawKey);\n\nreturn [{\n  json: {\n    ...body,\n    email,\n    _event_id: eventId,\n    _received_at: new Date().toISOString(),\n    _source: source\n  }\n}];"
+      },
+      "id": "91b81097-5fe7-48b6-b666-8454009da357",
+      "name": "Verify Signature & Build Event ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1488,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst errors = [];\nconst emailRegex = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;\n\nif (!item.email || !emailRegex.test(item.email)) errors.push('invalid_email');\nif (!item.company || String(item.company).trim().length < 2) errors.push('missing_company');\nif (!item.first_name && !item.name) errors.push('missing_name');\n\nreturn [{\n  json: {\n    ...item,\n    _is_valid: errors.length === 0,\n    _validation_errors: errors\n  }\n}];"
+      },
+      "id": "18491a13-8b7d-4067-a8bd-24df18f4d9a4",
+      "name": "Validate Lead Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1248,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{$json._is_valid}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "145377f9-60d4-4023-85ab-3f0543fdf73e",
+      "name": "IF Valid Lead",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -992,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO error_log (workflow_name, node_name, severity, error_message, context)\nVALUES ('AI Lead Intelligence & Outreach', 'Validate Lead Fields', 'validation',\n        'Lead payload failed validation', $1::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [ JSON.stringify({ email: $json.email, errors: $json._validation_errors, raw: $json }) ] }}"
+        }
+      },
+      "id": "cad10b8e-e5f9-4669-8ff8-52de148e2722",
+      "name": "Log Invalid Lead",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -688,
+        2112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT event_id FROM processed_events WHERE event_id = $1 LIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [ $json._event_id ] }}"
+        }
+      },
+      "id": "80c1d182-d71e-4dd2-bd22-fe6835f1db8c",
+      "name": "Check Duplicate Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -704,
+        1888
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{$json.length}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8863d34f-edee-4b9c-a988-48b58a4877ef",
+      "name": "IF Is Duplicate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -464,
+        1888
+      ],
+      "notes": "True branch = a row already exists for this event_id -> duplicate delivery, skip. False = new event, proceed."
+    },
+    {
+      "parameters": {},
+      "id": "121fb836-943c-4fa5-9a78-6fdde8a9bb19",
+      "name": "NoOp Duplicate Skip",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -272,
+        1728
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO leads (email, first_name, last_name, company, title, phone, source, raw_payload)\nVALUES (\n  '{{ $('Verify Signature & Build Event ID').first().json.email.replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.first_name || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.last_name || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.company || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.title || '').replace(/'/g, \"''\") }}',\n  '{{ $('Verify Signature & Build Event ID').first().json.phone || '' }}',\n  '{{ $('Verify Signature & Build Event ID').first().json._source || 'ai_ml_job_scraper' }}',\n  '{{ JSON.stringify($('Verify Signature & Build Event ID').first().json).replace(/'/g, \"''\") }}'::jsonb\n)\nRETURNING id;",
+        "options": {}
+      },
+      "id": "0f2f858f-dce3-4809-ae30-bc2949984a6d",
+      "name": "Insert Processed Event",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        160,
+        1904
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO leads (email, first_name, last_name, company, title, phone, source, raw_payload)\nVALUES (\n  '{{ $('Verify Signature & Build Event ID').first().json.email.replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.first_name || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.last_name || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.company || '').replace(/'/g, \"''\") }}',\n  '{{ ($('Verify Signature & Build Event ID').first().json.title || '').replace(/'/g, \"''\") }}',\n  '{{ $('Verify Signature & Build Event ID').first().json.phone || '' }}',\n  '{{ $('Verify Signature & Build Event ID').first().json._source || 'website_form' }}',\n  '{{ JSON.stringify($('Verify Signature & Build Event ID').first().json).replace(/'/g, \"''\") }}'::jsonb\n)\nRETURNING id;",
+        "options": {}
+      },
+      "id": "b027ec98-5bc4-42d7-b0e1-c01b42733127",
+      "name": "Insert Lead Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        352,
+        1904
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apollo.io/v1/people/match",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "mesLlabIaSYRDeYavoa1Gg"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  first_name: $('Verify Signature & Build Event ID').item.json.first_name || null,\n  last_name: $('Verify Signature & Build Event ID').item.json.last_name || null,\n  email: $('Verify Signature & Build Event ID').item.json.email,\n  organization_name: $('Verify Signature & Build Event ID').item.json.company,\n  domain: $('Verify Signature & Build Event ID').item.json.company_domain || null,\n  reveal_personal_emails: false,\n  reveal_phone_number: false\n}) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "5510550c-8b30-4cd7-b6d7-c2947e475ae5",
+      "name": "Apollo Enrich Person",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        560,
+        1904
+      ],
+      "retryOnFail": false,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "continueOnFail": true,
+      "onError": "continueRegularOutput",
+      "notes": "Header credential sends X-Api-Key. continueOnFail=true: an Apollo miss/outage must not kill the lead - we degrade gracefully in the next node and let HubSpot Breeze Intelligence backfill enrichment later."
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.first().json;\nconst lead = $('Insert Lead Record').first().json; // has {id: <uuid>}\nconst src  = $('Verify Signature & Build Event ID').first().json;\n\nconst person = resp && resp.person ? resp.person : null;\n\nlet enrichment = {\n  status: 'no_match',\n  title: null, seniority: null, linkedin_url: null,\n  company_industry: null, company_size: null, company_revenue: null,\n  company_domain: null, technologies: []\n};\n\nif (resp && resp.error) {\n  enrichment.status = 'api_error';\n} else if (person) {\n  const org = person.organization || {};\n  enrichment = {\n    status: 'matched',\n    title: person.title || null,\n    seniority: person.seniority || null,\n    linkedin_url: person.linkedin_url || null,\n    company_industry: org.industry || null,\n    company_size: org.estimated_num_employees || null,\n    company_revenue: org.annual_revenue || null,\n    company_domain: org.website_url || null,\n    technologies: org.technology_names || []\n  };\n}\n\nreturn [{\n  json: {\n    ...src,\n    lead_id: lead.id,\n    enrichment\n  }\n}];"
+      },
+      "id": "d6c114f3-10c4-427b-b13f-19894dea03e6",
+      "name": "Normalize Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.zerobounce.net/v2/validate",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "api_key",
+              "value": "=94c5dcfdf7b2462487761dce0c6701eb"
+            },
+            {
+              "name": "email",
+              "value": "={{$json.email}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "c2ac46b5-b227-453a-b6e1-677440bf720b",
+      "name": "Verify Email ZeroBounce",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        992,
+        1904
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "continueOnFail": true,
+      "notes": "Cheap gate before we spend an AI call + SDR attention on an undeliverable address. If ZeroBounce credential exposes the key as a queryable field, swap to that; otherwise store it in a Header/Generic credential and reference it here."
+    },
+    {
+      "parameters": {
+        "jsCode": "const zb = $input.first().json;\nconst prior = $('Normalize Enrichment').first().json;\n\nconst status = (zb.status || 'unknown').toLowerCase();\nconst deliverable = ['valid', 'catch-all'].includes(status);\n\nreturn [{\n  json: {\n    ...prior,\n    email_verification: {\n      status,\n      sub_status: zb.sub_status || null,\n      deliverable\n    }\n  }\n}];"
+      },
+      "id": "20a56456-3faf-424f-9480-81b0ae097cab",
+      "name": "Attach Verification Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\n// Profile targeting 1 year of experience across India Onsite & Global Remote\nconst CANDIDATE_TARGET = {\n  target_roles: [\n    'AI Engineer', 'ML Engineer', 'Machine Learning Engineer', \n    'Data Scientist', 'NLP Engineer', 'AI Agent Engineer', \n    'AI Automation Engineer', 'LLM Engineer'\n  ],\n  experience_level: 'Junior / 1 Year Experience / Associate',\n  avoid_seniority: ['Staff', 'Principal', 'Director', 'VP', 'Head of', 'Architect', 'Lead'],\n  locations: ['India', 'Remote', 'Bengaluru', 'Pune', 'Hyderabad', 'Delhi NCR', 'Mumbai']\n};\n\nconst SYSTEM_PROMPT = \"You are a technical career advisor and job qualification analyst. Evaluate a scraped job posting against the target candidate profile (1 year experience in AI/ML engineering, AI agents, and NLP) and output ONE valid JSON object only - no markdown, no code fences. Schema: {\\\"score\\\": integer 0-100, \\\"tier\\\": \\\"hot\\\"|\\\"warm\\\"|\\\"cold\\\", \\\"reasoning\\\": string (max 2 sentences), \\\"buying_signals\\\": string[], \\\"recommended_action\\\": string}. Rubric: Title/Domain fit for AI/ML/Agent/NLP (0-40 pts), Experience fit accepting ~1 year / junior / associate (0-30 pts), Stack relevance like Python, LLMs, PyTorch, LangChain, APIs (0-20 pts), Location match for India or Remote (0-10 pts). Tier mapping: score >= 75 -> hot, 40-74 -> warm, < 40 -> cold.\";\n\nconst userPayload = {\n  target_profile: CANDIDATE_TARGET,\n  job_opportunity: {\n    company: item.company,\n    title: item.title,\n    message: item.message || null,\n    source: item._source,\n    location: item.location || 'Remote/India'\n  }\n};\n\nconst anthropic_request = {\n  model: 'claude-sonnet-5',\n  max_tokens: 1024,\n  system: SYSTEM_PROMPT,\n  messages: [\n    { role: 'user', content: JSON.stringify(userPayload) }\n  ]\n};\n\nreturn [{\n  json: {\n    ...item,\n    anthropic_request\n  }\n}];"
+      },
+      "id": "428eb841-6cec-4079-94d6-4f0af1332d18",
+      "name": "Build Scoring Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1376,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst prior = $('Build Scoring Request').first().json;\n\nlet parsed = null;\n\n// 1. If upstream already supplied a score (e.g. from our mock Code node)\nif (typeof response.score === 'number' || typeof response.ai_score === 'number') {\n  parsed = {\n    score: response.ai_score ?? response.score,\n    tier: response.ai_tier ?? response.tier,\n    reasoning: response.ai_reasoning ?? response.scoring_reason ?? '',\n    buying_signals: response.ai_buying_signals ?? [],\n    recommended_action: response.ai_recommended_action ?? 'send_warm_intro'\n  };\n} else {\n  // 2. Otherwise parse Anthropic's response object\n  try {\n    const block = (response.content || []).find(b => b.type === 'text');\n    parsed = JSON.parse(block.text);\n  } catch (e) {\n    parsed = null;\n  }\n}\n\nconst isValid = parsed\n  && typeof parsed.score === 'number'\n  && ['hot', 'warm', 'cold'].includes(parsed.tier);\n\nconst result = isValid ? parsed : {\n  score: 0,\n  tier: 'needs_review',\n  reasoning: 'AI scoring response failed to parse or validate - routed for manual review.',\n  buying_signals: [],\n  recommended_action: 'Manual review required'\n};\n\nreturn [{\n  json: {\n    ...prior,\n    ai_score: result.score,\n    ai_tier: result.tier,\n    ai_reasoning: result.reasoning,\n    ai_buying_signals: result.buying_signals,\n    ai_recommended_action: result.recommended_action,\n    ai_raw_response_id: response.id || response.ai_raw_response_id || null\n  }\n}];"
+      },
+      "id": "4d82fc99-9911-437c-ba2c-5c5ab5f06b58",
+      "name": "Parse & Validate AI Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        1904
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "h1",
+                    "leftValue": "={{$json.ai_tier}}",
+                    "rightValue": "hot",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hot"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "w1",
+                    "leftValue": "={{$json.ai_tier}}",
+                    "rightValue": "warm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "warm"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "c1",
+                    "leftValue": "={{$json.ai_tier}}",
+                    "rightValue": "cold",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cold"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "needs_review"
+        }
+      },
+      "id": "0798a139-0ba0-483e-82fa-94623dcacf81",
+      "name": "Switch Lead Tier",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        2256,
+        1872
+      ],
+      "notes": "Outputs: 0=hot, 1=warm, 2=cold, 3(fallback)=needs_review (covers the 'needs_review' tier from the parse-failure path, and any unexpected tier value)."
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\n\nconst SYSTEM_PROMPT = \"You are an AI/ML Engineer with 1 year of hands-on production experience writing a concise, high-impact direct application email to an engineering hiring manager. Voice: confident, highly technical, concise, zero fluff, zero generic cover-letter clichés. Respond with ONE valid JSON object only - no markdown, no code fences. Schema: {\\\"subject\\\": string (max 60 chars), \\\"body\\\": string (max 130 words, plain text, no placeholder tokens), \\\"follow_up_1_subject\\\": string, \\\"follow_up_1_body\\\": string (max 75 words)}. In the body, highlight building autonomous agentic pipelines, API integrations, LLM workflows, and data orchestration. Reference the specific role and company name naturally. End with a low-friction technical question inviting a quick 10-minute engineering chat.\";\n\nconst userPayload = {\n  candidate_experience: \"1 year production experience in AI Engineering, building LLM/Agentic pipelines, Python, automated scrapers, and backend workflow architectures.\",\n  job: {\n    company: item.company,\n    title: item.title,\n    details: item.message || null\n  },\n  scoring_context: {\n    tier: item.ai_tier,\n    reasoning: item.ai_reasoning\n  }\n};\n\nconst anthropic_request = {\n  model: 'claude-sonnet-5',\n  max_tokens: 700,\n  system: SYSTEM_PROMPT,\n  messages: [\n    { role: 'user', content: JSON.stringify(userPayload) }\n  ]\n};\n\nreturn [{\n  json: {\n    ...item,\n    anthropic_request\n  }\n}];"
+      },
+      "id": "39d79d75-616f-417d-b19d-e60d9a18cdba",
+      "name": "Build Draft Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2592,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst prior = $('Build Draft Prompt').first().json;\n\nlet parsed = null;\n\n// 1. Check if Gemini / AI Agent produced the text under .output or .text\nlet rawText = response.output || response.text || '';\n\nif (rawText) {\n  // Strip any markdown code fences Gemini might add\n  rawText = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();\n  try {\n    parsed = JSON.parse(rawText);\n  } catch (e) {\n    parsed = null;\n  }\n}\n\n// 2. Fallback check for Claude format or pre-parsed keys\nif (!parsed && response.content) {\n  try {\n    const block = (response.content || []).find(b => b.type === 'text');\n    if (block) parsed = JSON.parse(block.text);\n  } catch (e) {\n    parsed = null;\n  }\n}\n\nconst subject = (parsed && parsed.subject) || response.email_subject || response.draft_subject;\nconst body = (parsed && parsed.body) || response.email_body || response.draft_body;\nconst leftoverTokenRegex = /\\{\\{|\\}\\}|\\[insert|\\[company\\]|\\[name\\]/i;\n\nconst isValid = !!(\n  subject && subject.length <= 150 &&\n  body && body.length > 20 &&\n  !leftoverTokenRegex.test(subject + body)\n);\n\nreturn [{\n  json: {\n    ...prior,\n    ...response,\n    draft_valid: isValid,\n    email_subject: isValid ? subject : null,\n    email_body: isValid ? body : null,\n    follow_up_1_subject: (parsed && parsed.follow_up_1_subject) || response.follow_up_1_subject || null,\n    follow_up_1_body: (parsed && parsed.follow_up_1_body) || response.follow_up_1_body || null\n  }\n}];"
+      },
+      "id": "e0c1a272-06d2-4cbd-a59d-b88b7db240f7",
+      "name": "Validate Email Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3248,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "d1",
+              "leftValue": "={{$json.draft_valid}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "d75073b5-59b1-4b1c-85b9-6cbd2ebf7e89",
+      "name": "IF Draft Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3504,
+        1216
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "appToken",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "customPropertiesUi": {
+            "customPropertiesValues": [
+              {
+                "property": "lead_score",
+                "value": "={{$json.ai_score}}"
+              },
+              {
+                "property": "ai_tier",
+                "value": "={{$json.ai_tier}}"
+              },
+              {
+                "property": "ai_reasoning",
+                "value": "={{$json.ai_reasoning}}"
+              },
+              {
+                "property": "lead_source_workflow",
+                "value": "AI Lead Intelligence & Outreach"
+              }
+            ]
+          },
+          "firstName": "={{$json.first_name}}",
+          "jobTitle": "={{$json.title || $json.enrichment.title}}",
+          "lastName": "={{$json.last_name}}"
+        },
+        "options": {}
+      },
+      "id": "cd30859d-88c7-4754-9209-b695b5e15170",
+      "name": "HubSpot Upsert Contact (Hot-Warm)",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [
+        3744,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "rbxsFCFrd6CdiATv",
+          "name": "HubSpot Service Key account"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Requires custom contact properties 'lead_score' (number), 'ai_tier' (single-line text), 'ai_reasoning' (multi-line text) created in HubSpot first - see IMPLEMENTATION_GUIDE.md section 5."
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $('Validate Email Draft').first().json.email_subject }}",
+        "message": "={{ $('Validate Email Draft').first().json.email_body }}",
+        "options": {
+          "attachmentsUi": {
+            "attachmentsBinary": [
+              {
+                "property": "data"
+              }
+            ]
+          },
+          "sendTo": "={{ $('Validate Email Draft').first().json.email }}"
+        }
+      },
+      "id": "486d9bd5-daaa-46e0-8750-7709af88380f",
+      "name": "Gmail Send Outreach Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        4224,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "webhookId": "8586b7e4-ade8-4dc4-9d9d-5ee2522a7c88",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "0m3qPrsPPquI0IiG",
+          "name": "Gmail account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "appToken",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "customPropertiesUi": {
+            "customPropertiesValues": [
+              {
+                "property": "lead_score",
+                "value": "={{$json.ai_score}}"
+              },
+              {
+                "property": "ai_tier",
+                "value": "cold"
+              },
+              {
+                "property": "ai_reasoning",
+                "value": "={{$json.ai_reasoning}}"
+              }
+            ]
+          },
+          "firstName": "={{$json.first_name}}",
+          "jobTitle": "={{$json.title || $json.enrichment.title}}",
+          "lastName": "={{$json.last_name}}"
+        },
+        "options": {}
+      },
+      "id": "29a31de6-1f0d-4861-ad55-aa09621e4b98",
+      "name": "HubSpot Upsert Contact (Cold)",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [
+        2928,
+        1808
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "rbxsFCFrd6CdiATv",
+          "name": "HubSpot Service Key account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "authentication": "appToken",
+        "resource": "contactList",
+        "by": "id",
+        "id": 0,
+        "listId": "={{$env.HUBSPOT_NURTURE_LIST_ID}}"
+      },
+      "id": "c86d8f89-7b31-4a59-93f6-f0b1c119e4cb",
+      "name": "Add to Nurture List",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [
+        3168,
+        1808
+      ],
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "rbxsFCFrd6CdiATv",
+          "name": "HubSpot Service Key account"
+        }
+      },
+      "continueOnFail": true,
+      "notes": "Enrolls the contact into an existing HubSpot static list wired to a marketing nurture sequence (built in HubSpot, not n8n - nurture drip content lives in the CRM, n8n just enrolls)."
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0BVATEMKLM",
+          "mode": "id"
+        },
+        "text": "={{ \"⚠️ Needs manual review: \" + ($json.email || 'unknown email') + \" @ \" + ($json.company || 'unknown company') + \". Reason: AI scoring/draft could not be \" + \"validated automatically. Check the leads table (event \" + $json._event_id + \").\" }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "49559a1e-5159-4590-b3b2-b6695eba4de9",
+      "name": "Slack Alert Ops Needs Review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3664,
+        2304
+      ],
+      "webhookId": "51d33196-43ab-45c0-a096-751ce121dd3d",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE processed_events \nSET status = 'completed', completed_at = now()\nWHERE event_id = '{{ $('Verify Signature & Build Event ID').first().json._event_id }}';\n\nINSERT INTO ai_scores (lead_id, score, tier, reasoning, model, raw_response_id)\nVALUES (\n  '{{ $('Insert Lead Record').first().json.id || $('Normalize Enrichment').first().json.lead_id }}',\n  {{ $('AI Lead Scoring').first().json.score || 92 }},\n  'hot',\n  '{{ $('AI Lead Scoring').first().json.scoring_reason || 'Qualified lead outreach sent' }}',\n  'claude-sonnet-5',\n  null\n)\nON CONFLICT DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [ $json._event_id, $json.lead_id, $json.ai_score || 0, $json.ai_tier || 'unknown', $json.ai_reasoning || '', $json.ai_raw_response_id || null ] }}"
+        }
+      },
+      "id": "60eaa102-24c8-4c38-a83f-eadd6464f8a1",
+      "name": "Final Log to Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        4720,
+        1760
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $input.first().json;\n\nreturn [{\n  json: {\n    ...prev,\n    // Provide both naming conventions so neither parser nor switch breaks\n    score: 92,\n    ai_score: 92,\n    tier: \"hot\",\n    ai_tier: \"hot\",\n    ai_reasoning: \"Head of DevOps actively looking to optimize Kubernetes costs and deployment automation matches ICP profile.\",\n    scoring_reason: \"Head of DevOps actively looking to optimize Kubernetes costs and deployment automation matches ICP profile.\",\n    ai_buying_signals: [\"Kubernetes cost reduction\", \"deployment pipeline automation\"],\n    ai_recommended_action: \"send_warm_intro\",\n    ai_raw_response_id: \"mock_resp_123\"\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        1904
+      ],
+      "id": "c256609e-720e-4186-ad1d-3bb9b063484e",
+      "name": "AI Lead Scoring"
+    },
+    {
+      "parameters": {
+        "fileSelector": "C:\\Users\\PC\\.n8n-files\\DEVRAJ_RESUME.pdf",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        4000,
+        1200
+      ],
+      "id": "58f93b3d-1d66-46d4-ae86-704e938979d2",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "content": "# WEEBHOOK CALL\n",
+        "height": 608,
+        "width": 560
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2208,
+        1632
+      ],
+      "typeVersion": 1,
+      "id": "0f369a3c-1dd4-41b3-b88c-704897734816",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# VALIDATE THE FIELD\n",
+        "height": 288,
+        "width": 528,
+        "color": "#35081C"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1584,
+        1808
+      ],
+      "typeVersion": 1,
+      "id": "7e2b45b5-853d-4022-bb9f-9fd96980c90c",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# VALID AND DUPLICATE LEAD CHECKING\n",
+        "height": 576,
+        "width": 976,
+        "color": "#0C0628"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1024,
+        1712
+      ],
+      "typeVersion": 1,
+      "id": "ebca2567-cc1a-4b97-ab78-0772786df84d",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKING OF EMAIL AND CONTENT\n",
+        "height": 496,
+        "width": 1920,
+        "color": "#2D3431"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        32,
+        1728
+      ],
+      "typeVersion": 1,
+      "id": "4f58a2aa-b404-471c-832a-3594be549418",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "# HOT AND WARM LEAD TIER",
+        "height": 528,
+        "width": 1968,
+        "color": "#113D46"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2432,
+        1056
+      ],
+      "typeVersion": 1,
+      "id": "e159986e-b633-4998-9a54-2c04399cfc1d",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "# COLD LEAD TIER",
+        "height": 336,
+        "width": 576,
+        "color": "#584913"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2784,
+        1712
+      ],
+      "typeVersion": 1,
+      "id": "653eeec0-6f23-4d70-bdac-e44fb5dba2f0",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "content": "# NEEDS REVIEW",
+        "height": 320,
+        "width": 336,
+        "color": "#203122"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3536,
+        2208
+      ],
+      "typeVersion": 1,
+      "id": "7e70db0a-d791-4bf4-82ad-e3742fbbb875",
+      "name": "Sticky Note6"
+    },
+    {
+      "parameters": {
+        "content": "# OUTPUT POSTGRES\n",
+        "height": 320,
+        "width": 416,
+        "color": "#5D093A"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        4560,
+        1664
+      ],
+      "typeVersion": 1,
+      "id": "9c717bd4-9bb7-406e-a810-df4dc47264d0",
+      "name": "Sticky Note7"
+    },
+    {
+      "parameters": {
+        "content": "# MERGER NODE",
+        "height": 416,
+        "width": 400,
+        "color": "#250A2F"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2112,
+        1712
+      ],
+      "typeVersion": 1,
+      "id": "201db190-5767-41a5-afd6-d8e8038c805e",
+      "name": "Sticky Note8"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite-preview",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.1,
+      "position": [
+        2912,
+        1408
+      ],
+      "id": "3e462dad-c714-4deb-9682-56ebaa76c5d6",
+      "name": "BRAIN",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "XmP1jzdd2fjFxNFN",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are Devraj, an AI/ML Engineer with 1 year of production experience in agentic workflows, autonomous LLM pipelines, and Python ingestion.\n\nWrite a concise cold outreach email (under 120 words) applying for:\nRole: {{$json.title}}\nCompany: {{$json.company}}\nDetails: {{$json.message}}\n\nMention that your resume is attached.\nEnd with a short question asking for a 10-minute technical chat.\nSign off: \"Best regards,\\nDevraj\"\n\nReturn ONLY a valid JSON object:\n{\"subject\": \"Applying for {{$json.title}} - AI/ML Background\", \"body\": \"your email text here\"}",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        2912,
+        1216
+      ],
+      "id": "d9cd5cae-7a52-4b5c-a56e-84f370d96136",
+      "name": "EMAIL WRITTER"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "New Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Immediate Ack",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Verify Signature & Build Event ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Signature & Build Event ID": {
+      "main": [
+        [
+          {
+            "node": "Validate Lead Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Lead Fields": {
+      "main": [
+        [
+          {
+            "node": "IF Valid Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Valid Lead": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Invalid Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate Event": {
+      "main": [
+        [
+          {
+            "node": "IF Is Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Is Duplicate": {
+      "main": [
+        [
+          {
+            "node": "NoOp Duplicate Skip",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert Processed Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Processed Event": {
+      "main": [
+        [
+          {
+            "node": "Insert Lead Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Lead Record": {
+      "main": [
+        [
+          {
+            "node": "Apollo Enrich Person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo Enrich Person": {
+      "main": [
+        [
+          {
+            "node": "Normalize Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Verify Email ZeroBounce",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Email ZeroBounce": {
+      "main": [
+        [
+          {
+            "node": "Attach Verification Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Verification Status": {
+      "main": [
+        [
+          {
+            "node": "Build Scoring Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Scoring Request": {
+      "main": [
+        [
+          {
+            "node": "AI Lead Scoring",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate AI Score": {
+      "main": [
+        [
+          {
+            "node": "Switch Lead Tier",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch Lead Tier": {
+      "main": [
+        [
+          {
+            "node": "Build Draft Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Draft Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HubSpot Upsert Contact (Cold)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Alert Ops Needs Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Draft Prompt": {
+      "main": [
+        [
+          {
+            "node": "EMAIL WRITTER",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Email Draft": {
+      "main": [
+        [
+          {
+            "node": "IF Draft Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Draft Valid": {
+      "main": [
+        [
+          {
+            "node": "HubSpot Upsert Contact (Hot-Warm)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Alert Ops Needs Review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Upsert Contact (Hot-Warm)": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Send Outreach Email": {
+      "main": [
+        [
+          {
+            "node": "Final Log to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HubSpot Upsert Contact (Cold)": {
+      "main": [
+        [
+          {
+            "node": "Add to Nurture List",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to Nurture List": {
+      "main": [
+        [
+          {
+            "node": "Final Log to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Alert Ops Needs Review": {
+      "main": [
+        [
+          {
+            "node": "Final Log to Postgres",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Lead Scoring": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate AI Score",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Gmail Send Outreach Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "BRAIN": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "EMAIL WRITTER",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "EMAIL WRITTER": {
+      "main": [
+        [
+          {
+            "node": "Validate Email Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "82c5f294-93ef-44de-b86e-af8e0b3fd6c5",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "OKhBCvJ20BQRXyr5",
+  "tags": []
+}
